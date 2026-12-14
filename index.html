@@ -139,6 +139,7 @@ textarea.in{height:auto;padding:10px 12px;line-height:1.5;resize:vertical}
 .chip .t{color:var(--sub);font-variant-numeric:tabular-nums}
 .chip:hover{background:color-mix(in srgb,var(--c) 20%,#fff)}
 .chip.past{opacity:.55}
+.pending{opacity:.6;outline:1.5px dashed var(--c,#868e96);outline-offset:-1.5px;cursor:progress}
 .chip.mine{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 45%,#fff)}
 .more{font-size:12px;color:var(--sub);font-weight:600;padding:1px 6px}
 .m-dots{display:none;gap:3px;flex-wrap:wrap;padding:0 4px}
@@ -182,7 +183,7 @@ textarea.in{height:auto;padding:10px 12px;line-height:1.5;resize:vertical}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--sub);margin-top:8px}
 
 /* Stirrer */
-.cap-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}
+.cap-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
 .cap{border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;display:flex;justify-content:space-between;align-items:center;border-left:4px solid var(--c)}
 .cap .nm{font-weight:700}
 .cap .nm small{display:block;font-weight:500;color:var(--muted);font-size:12.5px}
@@ -244,7 +245,7 @@ footer{margin-top:60px;border-top:1px solid var(--line);padding:22px 0 40px;colo
 @media (max-width:960px){.gnb nav{display:none}.userbox{border-left:0;padding-left:0}}
 @media (max-width:860px){
   .info-row,.admin-grid{grid-template-columns:1fr}
-  .cap-row{grid-template-columns:1fr}
+  .cap-row{grid-template-columns:1fr 1fr}
   .hero h1{font-size:32px}
   .m-cell{min-height:64px;padding:4px}
   .m-evs{display:none}
@@ -344,7 +345,7 @@ footer{margin-top:60px;border-top:1px solid var(--line);padding:22px 0 40px;colo
     <div class="toolbar">
       <div class="nav-group">
         <button type="button" class="btn icon" id="prevBtn" aria-label="이전">&lsaquo;</button>
-        <button type="button" class="btn" id="todayBtn">오늘</button>
+        <button type="button" class="btn" id="todayBtn" title="이번 주(오늘)로 이동">오늘</button>
         <button type="button" class="btn icon" id="nextBtn" aria-label="다음">&rsaquo;</button>
         <h2 id="rangeTitle"></h2>
       </div>
@@ -436,7 +437,8 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbw2jUJLEY1ObTjcVGxXQ5Ji
 const DEMO = !API_URL;
 
 const STIR_TYPES = [
-  { id: 'heating', name: 'Heating', short: 'Heating', full: 'Heating + Thermocouple', cap: 15, color: '#f08c00' },
+  { id: 'heating', name: 'Heating', short: 'Heating', full: 'Heating', cap: 12, color: '#f08c00' },
+  { id: 'thermocouple', name: 'Thermocouple', short: 'TC', full: 'Thermocouple', cap: 3, color: '#d6336c' },
   { id: '중앙후드 1', name: '중앙후드 1', short: '후드1', full: '중앙후드 1', cap: 8, color: '#1c7ed6' },
   { id: '중앙후드 2', name: '중앙후드 2', short: '후드2', full: '중앙후드 2', cap: 8, color: '#0ca678' }
 ];
@@ -453,6 +455,8 @@ const parseDT = s => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exe
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const startOfWeek = d => addDays(startOfDay(d), -d.getDay());
+// "12월 3주차": 일~토 한 주의 가운데(수요일)가 속한 달 기준. 그 달의 n번째 수요일이 든 주 = n주차
+const weekLabel = d => { const mid = addDays(startOfWeek(d), 3); return `${mid.getMonth() + 1}월 ${Math.ceil(mid.getDate() / 7)}주차`; };
 const overlaps = (a1, a2, b1, b2) => a1 < b2 && b1 < a2;
 const slug = s => s.trim().toLowerCase().replace(/[^a-z0-9가-힣]+/g, '-').replace(/^-|-$/g, '');
 const hhmm = d => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -481,6 +485,8 @@ function parseEquip(text) {
 
 /* ---------- 상태 ---------- */
 let me = null, users = [], loadedFrom = null, lastSync = 0;
+let rev = null;     // 서버의 마지막 변경 시각. 바뀌었을 때만 새로 불러옴
+let pendingN = 0;   // 서버 응답을 기다리는 저장 작업 수 (그동안은 새로고침하지 않음)
 let db = { settings: { equipText: '', managers: '', note: '' }, reservations: [], stirrer: [] };
 let EQUIP = [];
 const st = { tab: 'equip', view: 'month', cursor: new Date(), sel: ymd(new Date()), filter: new Set(), fillAdmin: true };
@@ -645,6 +651,7 @@ function applyBoot(d) {
   me = d.user;
   db = { settings: d.settings, reservations: d.reservations, stirrer: d.stirrer };
   loadedFrom = d.from;
+  if (d.rev != null) rev = d.rev;
   if (d.users) users = d.users;
   EQUIP = parseEquip(db.settings.equipText);
   [...st.filter].forEach(id => { if (!EQUIP.some(e => e.id === id)) st.filter.delete(id); });
@@ -653,16 +660,22 @@ function applyBoot(d) {
   $('#adminTabBtn').hidden = me.role !== 'admin';
   if (st.tab === 'admin' && me.role !== 'admin') st.tab = 'equip';
 }
-async function bootstrap() {
-  const d = await api('bootstrap');
+async function bootstrap(pre) {
+  const d = pre || await api('bootstrap');
   applyBoot(d);
   showView('app');
   render();
   if (me.mustChange) openChangePw(true);
 }
 async function refresh() {
-  if (!me || document.visibilityState !== 'visible' || dlg.open) return;
-  try { const d = await api('bootstrap', {}, { silent: true }); applyBoot(d); render(); } catch (e) { /* 조용히 무시 */ }
+  if (!me || document.visibilityState !== 'visible' || dlg.open || pendingN) return;
+  try { const d = await api('bootstrap', {}, { silent: true }); if (!pendingN && !dlg.open) { applyBoot(d); render(); } } catch (e) { /* 조용히 무시 */ }
+}
+// 20초마다 "바뀐 게 있나"만 가볍게 묻고, 바뀌었을 때만 전체를 새로 불러옴
+async function poll() {
+  if (DEMO || !me || document.visibilityState !== 'visible' || dlg.open || pendingN) return;
+  if (Date.now() - lastSync > 300000) return refresh();
+  try { const d = await api('ping', {}, { silent: true }); if (d.rev !== rev) refresh(); } catch (e) { /* 조용히 무시 */ }
 }
 async function ensureRange() {
   if (!loadedFrom) return;
@@ -707,14 +720,14 @@ function renderMonth() {
     const MAX = 4;
     html += `<div class="m-cell dow${d.getDay()} ${d.getMonth() === m ? '' : 'other'} ${ds === todayS ? 'today' : ''} ${ds === st.sel ? 'sel' : ''}" data-day="${ds}">
       <div class="m-date">${d.getDate()}</div>
-      <div class="m-evs">${evs.slice(0, MAX).map(r => `<button type="button" class="chip ${parseDT(r.end) < now ? 'past' : ''} ${me && r.userId === me.id ? 'mine' : ''}" style="--c:${colorOf(r)}" data-id="${esc(r.id)}" title="${esc(fullLabel(r) + ' · ' + r.name + ' · ' + rangeText(r))}"><b>${esc(unitLabel(eqById(r.equip), r.unit))}</b> ${esc(r.name)} <span class="t">${shortTime(r, d)}</span></button>`).join('')}${evs.length > MAX ? `<div class="more">+${evs.length - MAX}건 더 보기</div>` : ''}</div>
+      <div class="m-evs">${evs.slice(0, MAX).map(r => `<button type="button" class="chip ${parseDT(r.end) < now ? 'past' : ''} ${me && r.userId === me.id ? 'mine' : ''} ${r.pending ? 'pending' : ''}" style="--c:${colorOf(r)}" data-id="${esc(r.id)}" title="${esc(fullLabel(r) + ' · ' + r.name + ' · ' + rangeText(r))}"><b>${esc(unitLabel(eqById(r.equip), r.unit))}</b> ${esc(r.name)} <span class="t">${shortTime(r, d)}</span></button>`).join('')}${evs.length > MAX ? `<div class="more">+${evs.length - MAX}건 더 보기</div>` : ''}</div>
       <div class="m-dots">${evs.slice(0, 8).map(r => `<i style="--c:${colorOf(r)}"></i>`).join('')}</div>
     </div>`;
   }
   $('#monthView').innerHTML = html + '</div>';
 }
 function liHtml(r, extra = '') {
-  return `<li style="--c:${colorOf(r)}" data-id="${esc(r.id)}"><span class="bar"></span><span class="eq">${esc(fullLabel(r))}</span><span class="who">${esc(r.name)}${r.note ? `<small>${esc(r.note)}</small>` : ''}</span><span class="tm">${esc(rangeText(r))}<br><small class="hint">${durText(r)}</small></span>${extra}</li>`;
+  return `<li class="${r.pending ? 'pending' : ''}" style="--c:${colorOf(r)}" data-id="${esc(r.id)}"><span class="bar"></span><span class="eq">${esc(fullLabel(r))}</span><span class="who">${esc(r.name)}${r.note ? `<small>${esc(r.note)}</small>` : ''}</span><span class="tm">${esc(rangeText(r))}<br><small class="hint">${durText(r)}</small></span>${extra}</li>`;
 }
 function renderDayPanel() {
   const d = parseDT(st.sel + 'T00:00');
@@ -732,7 +745,7 @@ function unitRows() {
 }
 function renderWeek() {
   const ws = startOfWeek(st.cursor), we = addDays(ws, 7), span = we - ws, now = new Date();
-  $('#rangeTitle').textContent = `${ws.getMonth() + 1}/${ws.getDate()} – ${addDays(ws, 6).getMonth() + 1}/${addDays(ws, 6).getDate()}`;
+  $('#rangeTitle').textContent = `${weekLabel(ws)} · ${ws.getMonth() + 1}/${ws.getDate()} – ${addDays(ws, 6).getMonth() + 1}/${addDays(ws, 6).getDate()}`;
   const todayIdx = Math.floor((startOfDay(now) - ws) / 864e5);
   const todayCol = todayIdx >= 0 && todayIdx < 7 ? `<div class="todaycol" style="left:${todayIdx / 7 * 100}%;width:${100 / 7}%"></div>` : '';
   const nowLine = now >= ws && now < we ? `<div class="nowline" style="left:${(now - ws) / span * 100}%"></div>` : '';
@@ -745,7 +758,7 @@ function renderWeek() {
     const items = db.reservations.filter(r => r.equip === e.id && (e.shared || (r.unit || '') === unit) && overlaps(parseDT(r.start), parseDT(r.end), ws, we));
     const bars = items.map(r => {
       const s = Math.max(parseDT(r.start).getTime(), ws.getTime()), en = Math.min(parseDT(r.end).getTime(), we.getTime());
-      return `<button type="button" class="w-bar ${parseDT(r.end) < now ? 'past' : ''}" style="--c:${e.color};left:${(s - ws) / span * 100}%;width:calc(${(en - s) / span * 100}% - 2px)" data-id="${esc(r.id)}" title="${esc(r.name + ' · ' + (e.shared ? unitText(r) + ' · ' : '') + rangeText(r) + (r.note ? ' · ' + r.note : ''))}">${esc(e.shared && r.unit ? `${r.name} · ${unitText(r)}` : r.name)}</button>`;
+      return `<button type="button" class="w-bar ${parseDT(r.end) < now ? 'past' : ''} ${r.pending ? 'pending' : ''}" style="--c:${e.color};left:${(s - ws) / span * 100}%;width:calc(${(en - s) / span * 100}% - 2px)" data-id="${esc(r.id)}" title="${esc(r.name + ' · ' + (e.shared ? unitText(r) + ' · ' : '') + rangeText(r) + (r.note ? ' · ' + r.note : ''))}">${esc(e.shared && r.unit ? `${r.name} · ${unitText(r)}` : r.name)}</button>`;
     }).join('');
     const o = optIn(e, unit);
     html += `<div class="w-row"><div class="w-label">${esc(multi && o ? `${e.short} ${o.tag || o.name}` : e.name)}</div><div class="w-track" data-equip="${esc(e.id)}" data-unit="${esc(unit)}">${todayCol}${bars}${nowLine}</div></div>`;
@@ -755,6 +768,7 @@ function renderWeek() {
 }
 function renderEquip() {
   renderInfo(); renderChips();
+  $('#todayBtn').textContent = weekLabel(new Date());
   $('#monthView').hidden = st.view !== 'month';
   $('#weekView').hidden = st.view !== 'week';
   $('#dayPanel').hidden = st.view !== 'month';
@@ -783,7 +797,7 @@ function renderStir() {
       for (const it of lane) {
         while (h < it.s) { html += `<td class="empty-c" data-d="${d}" data-h="${h}"></td>`; h++; }
         const t = stype(it.type);
-        html += `<td colspan="${it.e - it.s}"><button type="button" class="sblk" style="--c:${t.color}" data-sid="${esc(it.id)}" title="${esc(`${it.name} · ${t.full} · ${DOW[d]} ${it.start}:00–${it.end}:00`)}">${esc(it.name)}<small>${esc(t.name)}</small></button></td>`;
+        html += `<td colspan="${it.e - it.s}"><button type="button" class="sblk ${it.pending ? 'pending' : ''}" style="--c:${t.color}" data-sid="${esc(it.id)}" title="${esc(`${it.name} · ${t.full} · ${DOW[d]} ${it.start}:00–${it.end}:00`)}">${esc(it.name)}<small>${esc(t.name)}</small></button></td>`;
         h = it.e;
       }
       while (h <= 22) { html += `<td class="empty-c" data-d="${d}" data-h="${h}"></td>`; h++; }
@@ -800,7 +814,7 @@ function renderMine() {
   $('#mineTitle').textContent = `${me.name} 님의 예정된 예약 ${up.length}건`;
   $('#mineList').innerHTML = up.length ? up.map(r => liHtml(r, `<span><button type="button" class="btn sm danger" data-cancel="${esc(r.id)}">취소</button></span>`)).join('') : '<div class="empty">예정된 예약이 없습니다.</div>';
   const ms = db.stirrer.filter(s => s.userId === me.id).sort((a, b) => a.day - b.day || a.start - b.start);
-  $('#mineStir').innerHTML = ms.length ? ms.map(s => { const t = stype(s.type); return `<li style="--c:${t.color}" data-sid="${esc(s.id)}"><span class="bar"></span><span class="eq">${esc(t.full)}</span><span class="who">${esc(s.name)}</span><span class="tm">매주 ${DOW[s.day]}요일 ${s.start}:00 – ${s.end}:00</span><span><button type="button" class="btn sm danger" data-sdel="${esc(s.id)}">삭제</button></span></li>`; }).join('') : '<div class="empty">등록한 Stirrer 시간이 없습니다.</div>';
+  $('#mineStir').innerHTML = ms.length ? ms.map(s => { const t = stype(s.type); return `<li class="${s.pending ? 'pending' : ''}" style="--c:${t.color}" data-sid="${esc(s.id)}"><span class="bar"></span><span class="eq">${esc(t.full)}</span><span class="who">${esc(s.name)}</span><span class="tm">매주 ${DOW[s.day]}요일 ${s.start}:00 – ${s.end}:00</span><span><button type="button" class="btn sm danger" data-sdel="${esc(s.id)}">삭제</button></span></li>`; }).join('') : '<div class="empty">등록한 Stirrer 시간이 없습니다.</div>';
 }
 
 /* 관리 */
@@ -845,6 +859,7 @@ const upsertRes = r => { const i = db.reservations.findIndex(x => x.id === r.id)
 
 function openDetail(id) {
   const r = db.reservations.find(x => x.id === id); if (!r) return;
+  if (r.pending) return toast('저장 중입니다. 잠시 뒤에 다시 눌러 주세요.');
   const mine = canEdit(r);
   openDialog(fullLabel(r), `<div class="d-color" style="--c:${colorOf(r)}"></div>
     <dl class="kv"><dt>예약자</dt><dd>${esc(r.name)}</dd><dt>시간</dt><dd>${esc(rangeText(r))} <span class="hint">(${durText(r)})</span></dd>
@@ -854,15 +869,19 @@ function openDetail(id) {
     (mine ? '<button type="button" class="btn danger" id="dCancel">예약 취소</button><button type="button" class="btn" id="dEdit">수정</button>' : '') + '<button type="button" class="btn primary" data-close>닫기</button>');
   if (mine) { $('#dEdit').onclick = () => openBooking({ edit: r }); $('#dCancel').onclick = () => cancelRes(r.id); }
 }
+/* 저장·취소는 화면에 먼저 반영하고(점선 = 저장 중), 서버가 거절하면 되돌립니다. */
 async function cancelRes(id) {
   const r = db.reservations.find(x => x.id === id); if (!r) return;
+  if (r.pending) return toast('저장 중입니다. 잠시 뒤에 다시 눌러 주세요.');
   if (!confirm(`${fullLabel(r)} · ${r.name}\n${rangeText(r)}\n\n이 예약을 취소할까요?`)) return;
-  try {
-    await api('delRes', { id });
-    db.reservations = db.reservations.filter(x => x.id !== id);
-    if (dlg.open) dlg.close();
-    render(); toast('예약을 취소했습니다.');
-  } catch (e) { showErr(e); if (e.code === 'NOT_FOUND') { if (dlg.open) dlg.close(); refresh(); } }
+  db.reservations = db.reservations.filter(x => x.id !== id);
+  if (dlg.open) dlg.close();
+  render(); pendingN++;
+  try { await api('delRes', { id }); toast('예약을 취소했습니다.'); }
+  catch (e) {
+    if (e.code === 'NOT_FOUND') toast('이미 취소된 예약입니다.');
+    else { upsertRes(r); render(); showErr(e); }
+  } finally { pendingN--; }
 }
 
 function timeOpts(sel) {
@@ -870,11 +889,11 @@ function timeOpts(sel) {
   for (let h = 0; h < 24; h++) for (const m of [0, 30]) { const v = `${pad(h)}:${pad(m)}`; o += `<option value="${v}" ${v === sel ? 'selected' : ''}>${v}</option>`; }
   return o;
 }
-function openBooking({ edit, equip, unit, start, end } = {}) {
-  const r = edit || null;
-  const s0 = r ? parseDT(r.start) : (start || (() => { const d = parseDT(st.sel + 'T09:00'); return isNaN(d) ? new Date() : d; })());
-  const e0 = r ? parseDT(r.end) : (end || (() => { const d = new Date(s0); d.setHours(18, 0); return d > s0 ? d : new Date(s0.getTime() + 4 * 36e5); })());
-  const eq0 = r ? r.equip : (equip || (st.filter.size === 1 ? [...st.filter][0] : EQUIP[0].id));
+function openBooking({ edit, draft, equip, unit, start, end } = {}) {
+  const r = edit || null, src = draft || r; // draft: 저장에 실패해 다시 여는 입력값
+  const s0 = src ? parseDT(src.start) : (start || (() => { const d = parseDT(st.sel + 'T09:00'); return isNaN(d) ? new Date() : d; })());
+  const e0 = src ? parseDT(src.end) : (end || (() => { const d = new Date(s0); d.setHours(18, 0); return d > s0 ? d : new Date(s0.getTime() + 4 * 36e5); })());
+  const eq0 = src ? src.equip : (equip || (st.filter.size === 1 ? [...st.filter][0] : EQUIP[0].id));
   const round = d => `${pad(d.getHours())}:${d.getMinutes() < 30 ? '00' : '30'}`;
   openDialog(r ? '예약 수정' : '장비 예약', `
     <div class="field"><label for="bEq">장비</label><select class="sel" id="bEq">${EQUIP.map(e => `<option value="${esc(e.id)}" ${e.id === eq0 ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select></div>
@@ -889,11 +908,11 @@ function openBooking({ edit, equip, unit, start, end } = {}) {
     </div>
     <div class="status" id="bStatus"></div>
     <div class="row2">
-      <div class="field"><label for="bName">예약자 표시 이름</label><input class="in" id="bName" value="${esc(r ? r.name : me.name)}" placeholder="이름"><span class="hint">외부 의뢰 등을 대신 예약할 때만 바꾸세요.</span></div>
-      <div class="field"><label for="bNote">메모 <span class="hint">(선택)</span></label><input class="in" id="bNote" value="${esc(r ? r.note : '')}" placeholder="예: TPD 측정, 소성 500°C"></div>
+      <div class="field"><label for="bName">예약자 표시 이름</label><input class="in" id="bName" value="${esc(src ? src.name : me.name)}" placeholder="이름"><span class="hint">외부 의뢰 등을 대신 예약할 때만 바꾸세요.</span></div>
+      <div class="field"><label for="bNote">메모 <span class="hint">(선택)</span></label><input class="in" id="bNote" value="${esc(src ? src.note : '')}" placeholder="예: TPD 측정, 소성 500°C"></div>
     </div>`,
     `<button type="button" class="btn" data-close>취소</button><button type="button" class="btn primary" id="bSave">${r ? '수정 저장' : '예약하기'}</button>`);
-  const unit0 = r ? r.unit : unit;
+  const unit0 = src ? src.unit : unit;
   const fillUnits = () => {
     const e = eqById($('#bEq').value);
     $('#bUnitWrap').hidden = !e.units.length;
@@ -930,18 +949,29 @@ function openBooking({ edit, equip, unit, start, end } = {}) {
   };
 }
 async function submitBooking(v, editId, force) {
+  const before = editId ? db.reservations.find(x => x.id === editId) : null;
+  const tempId = editId || `tmp-${Date.now()}`;
+  upsertRes(Object.assign({}, before || { userId: me.id, created: fmtDT(new Date()), updated: '' }, v, { id: tempId, pending: true }));
+  if (dlg.open) dlg.close();
+  st.sel = v.start.slice(0, 10); st.cursor = parseDT(v.start);
+  render(); pendingN++;
+  const undo = () => { db.reservations = db.reservations.filter(x => x.id !== tempId); if (before) upsertRes(before); render(); };
   try {
     const d = await api('saveRes', { r: Object.assign({}, v, { id: editId || '' }), force });
+    db.reservations = db.reservations.filter(x => x.id !== tempId);
     upsertRes(d.reservation);
-    if (dlg.open) dlg.close();
-    st.sel = v.start.slice(0, 10); st.cursor = parseDT(v.start);
     render(); toast(editId ? '예약을 수정했습니다.' : '예약했습니다.');
   } catch (e) {
+    undo();
     if (e.code === 'CONFLICT') {
       const list = (e.data || []).map(c => `- ${c.name} ${rangeText(c)}`).join('\n');
-      if (confirm(`같은 장비에 겹치는 예약이 있습니다.\n${list}\n\n담당자와 협의했다면 그래도 등록할 수 있습니다. 등록할까요?`)) return submitBooking(v, editId, true);
-    } else showErr(e);
-  }
+      if (confirm(`같은 장비에 겹치는 예약이 있습니다.\n${list}\n\n담당자와 협의했다면 그래도 등록할 수 있습니다. 등록할까요?`)) return await submitBooking(v, editId, true);
+      openBooking({ edit: before, draft: v }); // 시간을 고칠 수 있게 입력 창을 다시 열기
+    } else if (e.code !== 'AUTH') {
+      showErr(e);
+      if (e.code !== 'NOT_FOUND') openBooking({ edit: before, draft: v }); // 입력한 내용 그대로 다시 열기
+    }
+  } finally { pendingN--; }
 }
 
 function openStirAdd({ day, hour } = {}) {
@@ -969,16 +999,21 @@ function openStirAdd({ day, hour } = {}) {
   dlg.oninput = dlg.onchange = e => { if (e.target.closest('.d-body')) check(); };
   $('#sSave').onclick = async () => {
     if (!check()) return;
-    const v = read(), btn = $('#sSave'); btn.disabled = true;
+    const v = read(), items = v.days.map(day => ({ day, type: v.type, start: v.start, end: v.end, name: v.name || me.name }));
+    const stamp = Date.now(), temps = items.map((it, i) => Object.assign({}, it, { id: `tmp-s${stamp}-${i}`, userId: me.id, pending: true }));
+    const isTemp = s => temps.some(t => t.id === s.id);
+    db.stirrer.push(...temps); dlg.close(); render(); pendingN++;
     try {
-      const d = await api('addStir', { items: v.days.map(day => ({ day, type: v.type, start: v.start, end: v.end, name: v.name })) });
-      db.stirrer.push(...d.stirrer);
-      dlg.close(); render(); toast('Stirrer 시간을 추가했습니다.');
-    } catch (e) { showErr(e); } finally { if (btn.isConnected) btn.disabled = false; }
+      const d = await api('addStir', { items });
+      db.stirrer = db.stirrer.filter(s => !isTemp(s)); db.stirrer.push(...d.stirrer);
+      render(); toast('Stirrer 시간을 추가했습니다.');
+    } catch (e) { db.stirrer = db.stirrer.filter(s => !isTemp(s)); render(); showErr(e); }
+    finally { pendingN--; }
   };
 }
 function openStirSlot(id) {
   const s = db.stirrer.find(x => x.id === id); if (!s) return;
+  if (s.pending) return toast('저장 중입니다. 잠시 뒤에 다시 눌러 주세요.');
   const t = stype(s.type), mine = canEdit(s);
   openDialog(`${s.name} · ${t.full}`, `<div class="d-color" style="--c:${t.color}"></div><dl class="kv"><dt>요일·시간</dt><dd>매주 ${DOW[s.day]}요일 ${s.start}:00 – ${s.end}:00</dd><dt>구분</dt><dd>${esc(t.full)}</dd><dt>등록</dt><dd class="hint">${esc(s.userId)}</dd></dl>${mine ? '' : '<p class="hint" style="margin:0">본인이 등록한 시간만 지울 수 있습니다.</p>'}`,
     (mine ? '<button type="button" class="btn danger" id="slDel">삭제</button>' : '') + '<button type="button" class="btn primary" data-close>닫기</button>');
@@ -986,9 +1021,14 @@ function openStirSlot(id) {
 }
 async function delStir(id) {
   const s = db.stirrer.find(x => x.id === id); if (!s) return;
+  if (s.pending) return toast('저장 중입니다. 잠시 뒤에 다시 눌러 주세요.');
   if (!confirm(`${s.name} · ${DOW[s.day]}요일 ${s.start}–${s.end}시 Stirrer 시간을 삭제할까요?`)) return;
-  try { await api('delStir', { id }); db.stirrer = db.stirrer.filter(x => x.id !== id); if (dlg.open) dlg.close(); render(); toast('삭제했습니다.'); }
-  catch (e) { showErr(e); if (e.code === 'NOT_FOUND') refresh(); }
+  db.stirrer = db.stirrer.filter(x => x.id !== id);
+  if (dlg.open) dlg.close();
+  render(); pendingN++;
+  try { await api('delStir', { id }); toast('삭제했습니다.'); }
+  catch (e) { if (e.code !== 'NOT_FOUND') { db.stirrer.push(s); render(); showErr(e); } }
+  finally { pendingN--; }
 }
 
 function openChangePw(forced) {
@@ -1079,7 +1119,7 @@ $('#loginForm').addEventListener('submit', async e => {
     const d = await api('login', { id, pw });
     setToken(d.token, $('#loginKeep').checked);
     st.tab = 'equip'; st.fillAdmin = true;
-    await bootstrap();
+    await bootstrap(d.boot); // 로그인 응답에 첫 화면 데이터가 함께 옴
   } catch (x) { err.hidden = false; err.textContent = x.message; }
   finally { $('#loginBtn').disabled = false; }
 });
@@ -1182,8 +1222,8 @@ $('#adminSave').onclick = async () => {
 };
 $('#csvBtn').onclick = exportCsv;
 $('#resetDemo').onclick = () => { if (confirm('데모 데이터를 처음 상태로 되돌릴까요?')) { ls.del(DEMO_KEY); setToken(null); location.reload(); } };
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - lastSync > 30000) refresh(); });
-setInterval(() => { if (Date.now() - lastSync > 120000) refresh(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') poll(); });
+setInterval(poll, 20000);
 
 /* =====================================================================
    시작
