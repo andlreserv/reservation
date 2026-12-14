@@ -377,8 +377,9 @@ footer{margin-top:60px;border-top:1px solid var(--line);padding:22px 0 40px;colo
   <!-- Stirrer -->
   <section id="tab-stir" hidden>
     <div class="cap-row" id="capRow"></div>
+    <div class="status" id="stirReset" style="margin:-4px 0 14px"></div>
     <div class="toolbar">
-      <p class="hint" style="margin:0">매주 반복되는 고정 시간표입니다. 한 줄은 그날 오전 9시부터 <b>다음날 오전 9시</b>까지(밤샘 포함)이고, 빈 칸을 누르면 그 시간으로 바로 추가됩니다.</p>
+      <p class="hint" style="margin:0">한 줄은 그날 오전 9시부터 <b>다음날 오전 9시</b>까지(밤샘 포함)입니다. 빈 칸을 누르면 그 시간으로 바로 추가됩니다.</p>
       <button type="button" class="btn primary" id="stirNewBtn">+ Stirrer 추가</button>
     </div>
     <div class="s-scroll"><table class="s-tbl" id="stirTable"></table></div>
@@ -425,6 +426,16 @@ footer{margin-top:60px;border-top:1px solid var(--line);padding:22px 0 40px;colo
           <button type="button" class="btn primary" id="adminSave">장비·안내 저장</button>
           <button type="button" class="btn" id="csvBtn">예약 전체 CSV 내려받기</button>
         </div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h3 class="big">Stirrer 매주 비우기</h3>
+      <p class="hint" style="margin-top:0">정한 때가 지나면 그 전에 등록된 Stirrer 시간이 모두 지워집니다(한국 시간). 지운 내용은 구글 시트의 <code>Stirrer 기록</code> 탭에 남습니다.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select class="sel" id="srDay" style="width:auto" aria-label="비우는 요일"></select>
+        <select class="sel" id="srHour" style="width:auto" aria-label="비우는 시각"></select>
+        <button type="button" class="btn primary" id="srSave">저장</button>
+        <button type="button" class="btn danger" id="srNow" style="margin-left:auto">지금 모두 비우기</button>
       </div>
     </div>
   </section>
@@ -623,8 +634,10 @@ function demoCtx() {
   const props = { get: k => T.props[k] ?? null, set: (k, v) => { T.props[k] = String(v); persist(); }, del: k => { delete T.props[k]; persist(); } };
   const store = {
     reset() { },
-    all: t => T[t].map(o => ({ ...o })),
-    insert(t, o) { T[t].push(clean(t, o)); persist(); },
+    all: t => (T[t] || []).map(o => ({ ...o })),
+    insert(t, o) { (T[t] = T[t] || []).push(clean(t, o)); persist(); },
+    insertMany(t, list) { (T[t] = T[t] || []).push(...list.map(o => clean(t, o))); persist(); },
+    replaceAll(t, list) { T[t] = list.map(o => clean(t, o)); persist(); },
     update(t, o) { const k = keyOf(t), i = T[t].findIndex(x => x[k] === o[k]); if (i < 0) window.fail('NOT_FOUND', '데이터를 찾지 못했습니다.'); T[t][i] = clean(t, o); persist(); },
     upsert(t, o) { const k = keyOf(t); if (T[t].some(x => x[k] === o[k])) store.update(t, o); else store.insert(t, o); },
     remove(t, id) { T[t] = T[t].filter(x => x.id !== id); persist(); }
@@ -799,7 +812,22 @@ const stirCovers = (s, h) => { const a = s.day * 24 + s.start, b = s.day * 24 + 
 function usage(absH, type) { const h = ((absH % WEEK_H) + WEEK_H) % WEEK_H; return db.stirrer.reduce((n, s) => n + (s.type === type && stirCovers(s, h) ? sQty(s) : 0), 0); }
 const hLabel = h => h < 24 ? `${h}:00` : h === 24 ? '24:00' : `다음날 ${h - 24}:00`;
 const stirTime = s => `${DOW[s.day]}요일 ${s.start}:00 – ${hLabel(s.end)}`;
+// 매주 비우는 때 (설정 stirReset = "요일 시", 끄면 off)
+const parseReset = v => { const m = /^([0-6])\s+(\d{1,2})$/.exec(String(v || '').trim()); return m && +m[2] <= 23 ? { day: +m[1], hour: +m[2] } : null; };
+function nextReset(r, now = new Date()) {
+  const t = startOfDay(now); t.setDate(t.getDate() + ((r.day - now.getDay() + 7) % 7)); t.setHours(r.hour);
+  if (t <= now) t.setDate(t.getDate() + 7);
+  return t;
+}
+function renderStirReset() {
+  const r = parseReset(db.settings.stirReset), box = $('#stirReset');
+  if (!r) { box.className = 'status'; box.textContent = '시간표는 자동으로 비워지지 않습니다. 다 쓴 시간은 각자 지워 주세요.'; return; }
+  const n = nextReset(r);
+  box.className = 'status warn';
+  box.innerHTML = `🗓 매주 <b>${DOW[r.day]}요일 ${r.hour}:00</b>에 시간표가 비워집니다 · 다음: <b>${n.getMonth() + 1}/${n.getDate()}(${DOW[n.getDay()]}) ${r.hour}:00</b>. 다음 주에 쓸 시간은 그 뒤에 등록하세요.`;
+}
 function renderStir() {
+  renderStirReset();
   const now = new Date(), absNow = now.getDay() * 24 + now.getHours();
   $('#capRow').innerHTML = STIR_TYPES.map(t => `<div class="cap" style="--c:${t.color}"><div class="nm">${esc(t.full)}<small>지금 사용 중</small></div><div class="num">${usage(absNow, t.id)}<small> / ${t.cap}</small></div></div>`).join('');
   const MID = 24 - DAY0; // 자정 칸 위치
@@ -845,7 +873,7 @@ function renderMine() {
   $('#mineTitle').textContent = `${me.name} 님의 예정된 예약 ${up.length}건`;
   $('#mineList').innerHTML = up.length ? up.map(r => liHtml(r, `<span><button type="button" class="btn sm danger" data-cancel="${esc(r.id)}">취소</button></span>`)).join('') : '<div class="empty">예정된 예약이 없습니다.</div>';
   const ms = db.stirrer.filter(s => s.userId === me.id).sort((a, b) => a.day - b.day || a.start - b.start);
-  $('#mineStir').innerHTML = ms.length ? ms.map(s => { const t = stype(s.type); return `<li class="${s.pending ? 'pending' : ''}" style="--c:${t.color}" data-sid="${esc(s.id)}"><span class="bar"></span><span class="eq">${esc(t.full)} · ${sQty(s)}개</span><span class="who">${esc(s.name)}</span><span class="tm">매주 ${esc(stirTime(s))}</span><span><button type="button" class="btn sm danger" data-sdel="${esc(s.id)}">삭제</button></span></li>`; }).join('') : '<div class="empty">등록한 Stirrer 시간이 없습니다.</div>';
+  $('#mineStir').innerHTML = ms.length ? ms.map(s => { const t = stype(s.type); return `<li class="${s.pending ? 'pending' : ''}" style="--c:${t.color}" data-sid="${esc(s.id)}"><span class="bar"></span><span class="eq">${esc(t.full)} · ${sQty(s)}개</span><span class="who">${esc(s.name)}</span><span class="tm">${esc(stirTime(s))}</span><span><button type="button" class="btn sm danger" data-sdel="${esc(s.id)}">삭제</button></span></li>`; }).join('') : '<div class="empty">등록한 Stirrer 시간이 없습니다.</div>';
 }
 
 /* 관리 */
@@ -861,6 +889,10 @@ function renderAdmin(fill) {
     $('#eqText').value = db.settings.equipText;
     $('#mgrText').value = db.settings.managers;
     $('#noteText').value = db.settings.note;
+    const r = parseReset(db.settings.stirReset);
+    $('#srDay').innerHTML = DOW.map((d, i) => `<option value="${i}" ${r && r.day === i ? 'selected' : ''}>매주 ${d}요일</option>`).join('') + `<option value="off" ${r ? '' : 'selected'}>자동으로 비우지 않음</option>`;
+    $('#srHour').innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${r && r.hour === h ? 'selected' : ''}>${h}:00</option>`).join('');
+    $('#srHour').disabled = !r;
   }
 }
 
@@ -1008,7 +1040,7 @@ async function submitBooking(v, editId, force) {
 function openStirAdd({ day, hour } = {}) {
   const h0 = hour ?? 9;
   const startOpts = () => { let o = ''; for (let h = 0; h < 24; h++) o += `<option value="${h}" ${h === h0 ? 'selected' : ''}>${h}:00</option>`; return o; };
-  openDialog('Stirrer 추가 (매주 반복)', `
+  openDialog('Stirrer 추가', `
     <div class="field"><label for="sName">표시 이름</label><input class="in" id="sName" value="${esc(me.name)}"></div>
     <div class="field"><span class="lbl">구분</span><div class="seg">${STIR_TYPES.map((t, i) => `<label><input type="radio" name="sType" value="${esc(t.id)}" ${i === 0 ? 'checked' : ''}><span>${esc(t.full)}</span></label>`).join('')}</div></div>
     <div class="field"><label for="sQty">개수 (쓸 자리 수)</label><div class="qty"><button type="button" class="btn icon" data-qd="-1" aria-label="하나 줄이기">−</button><input type="number" class="in" id="sQty" min="1" value="1" inputmode="numeric"><button type="button" class="btn icon" data-qd="1" aria-label="하나 늘리기">+</button><span class="hint" id="sLeft"></span></div></div>
@@ -1072,14 +1104,14 @@ function openStirSlot(id) {
   const s = db.stirrer.find(x => x.id === id); if (!s) return;
   if (s.pending) return toast('저장 중입니다. 잠시 뒤에 다시 눌러 주세요.');
   const t = stype(s.type), mine = canEdit(s);
-  openDialog(`${s.name} · ${t.full}`, `<div class="d-color" style="--c:${t.color}"></div><dl class="kv"><dt>요일·시간</dt><dd>매주 ${esc(stirTime(s))}</dd><dt>구분</dt><dd>${esc(t.full)}</dd><dt>개수</dt><dd>${sQty(s)}개</dd><dt>등록</dt><dd class="hint">${esc(s.userId)}</dd></dl>${mine ? '' : '<p class="hint" style="margin:0">본인이 등록한 시간만 지울 수 있습니다.</p>'}`,
+  openDialog(`${s.name} · ${t.full}`, `<div class="d-color" style="--c:${t.color}"></div><dl class="kv"><dt>요일·시간</dt><dd>${esc(stirTime(s))}</dd><dt>구분</dt><dd>${esc(t.full)}</dd><dt>개수</dt><dd>${sQty(s)}개</dd><dt>등록</dt><dd class="hint">${esc(s.userId)}</dd></dl>${mine ? '' : '<p class="hint" style="margin:0">본인이 등록한 시간만 지울 수 있습니다.</p>'}`,
     (mine ? '<button type="button" class="btn danger" id="slDel">삭제</button>' : '') + '<button type="button" class="btn primary" data-close>닫기</button>');
   if (mine) $('#slDel').onclick = () => delStir(id);
 }
 async function delStir(id) {
   const s = db.stirrer.find(x => x.id === id); if (!s) return;
   if (s.pending) return toast('저장 중입니다. 잠시 뒤에 다시 눌러 주세요.');
-  if (!confirm(`${s.name} · ${stype(s.type).full} ${sQty(s)}개\n매주 ${stirTime(s)}\n\n이 Stirrer 시간을 삭제할까요?`)) return;
+  if (!confirm(`${s.name} · ${stype(s.type).full} ${sQty(s)}개\n${stirTime(s)}\n\n이 Stirrer 시간을 삭제할까요?`)) return;
   db.stirrer = db.stirrer.filter(x => x.id !== id);
   if (dlg.open) dlg.close();
   render(); pendingN++;
@@ -1284,6 +1316,23 @@ $('#adminSave').onclick = async () => {
   } catch (e) { showErr(e); }
 };
 $('#csvBtn').onclick = exportCsv;
+$('#srDay').onchange = () => { $('#srHour').disabled = $('#srDay').value === 'off'; };
+$('#srSave').onclick = async () => {
+  const v = $('#srDay').value === 'off' ? 'off' : `${$('#srDay').value} ${$('#srHour').value}`, btn = $('#srSave');
+  btn.disabled = true;
+  try {
+    const d = await api('saveSettings', { settings: { stirReset: v } });
+    db.settings = d.settings;
+    const r = parseReset(v);
+    toast(r ? `매주 ${DOW[r.day]}요일 ${r.hour}:00에 Stirrer 시간표를 비웁니다.` : 'Stirrer 시간표를 자동으로 비우지 않습니다.');
+  } catch (e) { showErr(e); } finally { btn.disabled = false; }
+};
+$('#srNow').onclick = async () => {
+  if (!confirm('지금 등록된 Stirrer 시간을 모두 지울까요?\n(지운 내용은 구글 시트의 "Stirrer 기록" 탭에 남습니다.)')) return;
+  const btn = $('#srNow'); btn.disabled = true;
+  try { const d = await api('resetStir'); db.stirrer = []; render(); toast(`Stirrer 시간 ${d.cleared}건을 비웠습니다.`); }
+  catch (e) { showErr(e); } finally { btn.disabled = false; }
+};
 $('#resetDemo').onclick = () => { if (confirm('데모 데이터를 처음 상태로 되돌릴까요?')) { ls.del(DEMO_KEY); setToken(null); location.reload(); } };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') poll(); });
 setInterval(poll, 20000);
