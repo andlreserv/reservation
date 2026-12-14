@@ -686,10 +686,16 @@ async function refresh() {
   if (!me || document.visibilityState !== 'visible' || dlg.open || pendingN) return;
   try { const d = await api('bootstrap', {}, { silent: true }); if (!pendingN && !dlg.open) { applyBoot(d); render(); } } catch (e) { /* 조용히 무시 */ }
 }
-// 20초마다 "바뀐 게 있나"만 가볍게 묻고, 바뀌었을 때만 전체를 새로 불러옴
-async function poll() {
+// "바뀐 게 있나"만 가볍게 묻고, 바뀌었을 때만 전체를 새로 불러옴.
+// 묻는 때: 1시간마다 한 번 + 다른 창·탭에 갔다가 돌아왔을 때 (F5를 누르면 처음부터 새로 불러옴)
+// 구글 무료 계정의 하루 사용 한도를 아끼려고 자주 묻지 않습니다. 겹침·자리 수는 저장할 때 서버가 다시 확인합니다.
+const POLL_MS = 3600000, POLL_GAP = 15000;
+let lastPoll = 0;
+async function poll(byTimer) {
   if (DEMO || !me || document.visibilityState !== 'visible' || dlg.open || pendingN) return;
-  if (Date.now() - lastSync > 300000) return refresh();
+  if (!byTimer && Date.now() - lastPoll < POLL_GAP) return; // 창 전환이 잦아도 15초에 한 번만
+  lastPoll = Date.now();
+  if (Date.now() - lastSync > 6 * 3600000) return refresh();
   try { const d = await api('ping', {}, { silent: true }); if (d.rev !== rev) refresh(); } catch (e) { /* 조용히 무시 */ }
 }
 async function ensureRange() {
@@ -1326,7 +1332,10 @@ $('#srNow').onclick = async () => {
 };
 $('#resetDemo').onclick = () => { if (confirm('데모 데이터를 처음 상태로 되돌릴까요?')) { ls.del(DEMO_KEY); setToken(null); location.reload(); } };
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') poll(); });
-setInterval(poll, 20000);
+window.addEventListener('focus', () => poll());
+setInterval(() => poll(true), POLL_MS);
+// "지금 사용 중"은 시간이 지나면 바뀌므로 1분마다 화면만 다시 그림 (서버에는 묻지 않음)
+setInterval(() => { if (me && st.tab === 'equip' && document.visibilityState === 'visible') renderInfo(); }, 60000);
 
 /* =====================================================================
    시작
