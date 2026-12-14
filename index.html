@@ -616,7 +616,9 @@ function demoSeed() {
   return { reservations: res, stirrer: stir, users: usersT, settings: Object.keys(S).map(key => row('settings', { key, value: S[key] })) };
 }
 function demoCtx() {
-  if (!demoTables) { try { demoTables = JSON.parse(ls.get(DEMO_KEY)); } catch (e) { demoTables = null; } if (!demoTables || !demoTables.users) demoTables = demoSeed(); }
+  // 요청마다 저장된 내용을 다시 읽음: 데모 창을 두 개 열면 "다른 사람"처럼 서로의 변경이 보임
+  try { demoTables = JSON.parse(ls.get(DEMO_KEY)); } catch (e) { demoTables = null; }
+  if (!demoTables || !demoTables.users) demoTables = demoSeed();
   const T = demoTables, persist = () => ls.set(DEMO_KEY, JSON.stringify(T));
   const keyOf = t => t === 'settings' ? 'key' : 'id';
   const clean = (t, o) => Object.fromEntries(window.TABLES[t].cols.map(c => [c, o[c] == null ? '' : String(o[c])]));
@@ -697,6 +699,25 @@ async function poll(byTimer) {
   lastPoll = Date.now();
   if (Date.now() - lastSync > 6 * 3600000) return refresh();
   try { const d = await api('ping', {}, { silent: true }); if (d.rev !== rev) refresh(); } catch (e) { /* 조용히 무시 */ }
+}
+// 예약 창·Stirrer 추가 창을 열 때(그리고 저장이 막혔을 때): 바뀐 게 있으면 최신 내용을 받아
+// 달력과 창 안의 "예약 가능 / 겹침 / 남은 자리" 계산을 다시 함. 창을 열 때마다 한 번만 묻습니다.
+async function freshen() {
+  if (!me) return;
+  const note = $('#dSync');
+  if (note) { note.hidden = false; note.textContent = '최신 예약 확인 중…'; }
+  let changed = false;
+  try {
+    const p = await api('ping', {}, { silent: true });
+    lastPoll = Date.now();
+    if (p.rev !== rev) {
+      const d = await api('bootstrap', {}, { silent: true });
+      if (!pendingN) { applyBoot(d); render(); changed = true; }
+    }
+  } catch (e) { /* 조용히 무시: 저장할 때 서버가 다시 확인함 */ }
+  if (dlg.open && dlg.recheck) dlg.recheck();
+  const n = $('#dSync');
+  if (n === note && n) { if (changed) n.textContent = '다른 사람이 바꾼 최신 예약을 반영했습니다.'; else n.hidden = true; }
 }
 async function ensureRange() {
   if (!loadedFrom) return;
@@ -909,6 +930,7 @@ function render() {
 const dlg = $('#dlg');
 function openDialog(title, body, foot, opt = {}) {
   dlg.oninput = dlg.onchange = null;
+  dlg.recheck = null; // 예약·Stirrer 창이 최신 내용을 받은 뒤 다시 계산할 함수
   dlg.dataset.locked = opt.locked ? '1' : '';
   dlg.innerHTML = `<div class="d-head"><h3>${esc(title)}</h3>${opt.locked ? '' : '<button type="button" class="x" data-close aria-label="닫기">&times;</button>'}</div><div class="d-body">${body}</div><div class="d-foot">${foot}</div>`;
   if (!dlg.open) dlg.showModal();
@@ -967,6 +989,7 @@ function openBooking({ edit, draft, equip, unit, start, end } = {}) {
       <button type="button" class="btn sm" data-q="18">당일 18:00까지</button><button type="button" class="btn sm" data-q="over">오버나이트 (다음날 09:00)</button>
     </div>
     <div class="status" id="bStatus"></div>
+    <p class="hint" id="dSync" hidden style="margin:-6px 0 12px"></p>
     <div class="row2">
       <div class="field"><label for="bName">예약자 표시 이름</label><input class="in" id="bName" value="${esc(src ? src.name : me.name)}" placeholder="이름"><span class="hint">외부 의뢰 등을 대신 예약할 때만 바꾸세요.</span></div>
       <div class="field"><label for="bNote">메모 <span class="hint">(선택)</span></label><input class="in" id="bNote" value="${esc(src ? src.note : '')}" placeholder="예: TPD 측정, 소성 500°C"></div>
@@ -990,6 +1013,7 @@ function openBooking({ edit, draft, equip, unit, start, end } = {}) {
     box.className = 'status ok'; box.textContent = `✓ 예약 가능 · 총 ${durText(v)}`; return true;
   };
   fillUnits(); check();
+  dlg.recheck = check; freshen();
   $('#bEq').onchange = () => { fillUnits(); check(); };
   dlg.oninput = dlg.onchange = e => { if (e.target.closest('.d-body')) check(); };
   $$('[data-q]', dlg).forEach(b => b.onclick = () => {
@@ -1024,6 +1048,7 @@ async function submitBooking(v, editId, force) {
   } catch (e) {
     undo();
     if (e.code === 'CONFLICT') {
+      (e.data || []).forEach(upsertRes); render(); // 서버가 알려 준 상대 예약을 달력에 바로 그림
       const list = (e.data || []).map(c => `- ${c.name} ${rangeText(c)}`).join('\n');
       if (confirm(`같은 장비에 겹치는 예약이 있습니다.\n${list}\n\n담당자와 협의했다면 그래도 등록할 수 있습니다. 등록할까요?`)) return await submitBooking(v, editId, true);
       openBooking({ edit: before, draft: v }); // 시간을 고칠 수 있게 입력 창을 다시 열기
@@ -1044,7 +1069,8 @@ function openStirAdd({ day, hour } = {}) {
     <div class="field"><span class="lbl">요일 (여러 개 선택 가능 · 시작하는 요일)</span><div class="seg">${DOW.map((d, i) => `<label><input type="checkbox" class="sDay" value="${i}" ${i === day ? 'checked' : ''}><span>${d}</span></label>`).join('')}</div></div>
     <div class="row2"><div class="field"><label for="sStart">시작</label><select class="sel" id="sStart">${startOpts()}</select></div><div class="field"><label for="sEnd">종료</label><select class="sel" id="sEnd"></select></div></div>
     <div class="quick" style="margin:-6px 0 12px"><button type="button" class="btn sm" data-sq="3">+3시간</button><button type="button" class="btn sm" data-sq="6">+6시간</button><button type="button" class="btn sm" data-sq="over">오버나이트 (다음날 09:00)</button></div>
-    <div class="status" id="sStatus"></div>`,
+    <div class="status" id="sStatus"></div>
+    <p class="hint" id="dSync" hidden style="margin:-6px 0 0"></p>`,
     `<button type="button" class="btn" data-close>취소</button><button type="button" class="btn primary" id="sSave">추가</button>`);
   // 종료: 시작 다음 시간부터 24시간 뒤(다음날)까지 고를 수 있음
   const fillEnd = want => {
@@ -1071,6 +1097,7 @@ function openStirAdd({ day, hour } = {}) {
     box.className = 'status ok'; box.textContent = `✓ 추가 가능 · ${t.full} ${v.qty}개 · ${v.end - v.start}시간 → 가장 붐빌 때 ${maxUsed + v.qty}/${t.cap}`; return true;
   };
   clampQty(); check();
+  dlg.recheck = check; freshen();
   dlg.oninput = dlg.onchange = e => {
     if (!e.target.closest('.d-body')) return;
     if (e.target.id === 'sStart') fillEnd(+e.target.value + 3);
@@ -1089,12 +1116,14 @@ function openStirAdd({ day, hour } = {}) {
     const stamp = Date.now(), temps = items.map((it, i) => Object.assign({}, it, { id: `tmp-s${stamp}-${i}`, userId: me.id, pending: true }));
     const isTemp = s => temps.some(t => t.id === s.id);
     db.stirrer.push(...temps); dlg.close(); render(); pendingN++;
+    let full = false;
     try {
       const d = await api('addStir', { items });
       db.stirrer = db.stirrer.filter(s => !isTemp(s)); db.stirrer.push(...d.stirrer);
       render(); toast('Stirrer 시간을 추가했습니다.');
-    } catch (e) { db.stirrer = db.stirrer.filter(s => !isTemp(s)); render(); showErr(e); }
+    } catch (e) { db.stirrer = db.stirrer.filter(s => !isTemp(s)); render(); showErr(e); full = e.code === 'FULL'; }
     finally { pendingN--; }
+    if (full) freshen(); // 자리가 모자랐다면 그사이 누가 추가한 것: 최신 시간표를 받아 그림
   };
 }
 function openStirSlot(id) {
