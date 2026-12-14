@@ -120,6 +120,8 @@ textarea.in{height:auto;padding:10px 12px;line-height:1.5;resize:vertical}
 .fchip i{width:9px;height:9px;border-radius:50%;background:var(--c,#999)}
 .fchip.on{border-color:var(--c,var(--navy));background:color-mix(in srgb,var(--c,#1d2c38) 10%,#fff);color:#111}
 .fchip.all.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+.fchip.multi{margin-left:auto;border-style:dashed;color:var(--sub);background:#fff}
+.fchip.multi.on{border-style:solid;border-color:var(--cyan);background:var(--cyan-l);color:var(--navy)}
 
 /* 월간 */
 .m-head,.m-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
@@ -498,7 +500,7 @@ let rev = null;     // 서버의 마지막 변경 시각. 바뀌었을 때만 �
 let pendingN = 0;   // 서버 응답을 기다리는 저장 작업 수 (그동안은 새로고침하지 않음)
 let db = { settings: { equipText: '', managers: '', note: '' }, reservations: [], stirrer: [] };
 let EQUIP = [];
-const st = { tab: 'equip', view: 'month', cursor: new Date(), sel: ymd(new Date()), filter: new Set(), fillAdmin: true };
+const st = { tab: 'equip', view: 'month', cursor: new Date(), sel: ymd(new Date()), filter: new Set(), multi: false, fillAdmin: true };
 
 const eqById = id => EQUIP.find(e => e.id === id) || { id, name: id, short: id, units: [], shared: false, color: '#868e96' };
 const colorOf = r => eqById(r.equip).color;
@@ -714,7 +716,8 @@ function renderInfo() {
 }
 function renderChips() {
   $('#chips').innerHTML = `<button type="button" class="fchip all ${st.filter.size ? '' : 'on'}" data-f="">전체</button>` +
-    EQUIP.map(e => `<button type="button" class="fchip ${st.filter.has(e.id) ? 'on' : ''}" style="--c:${e.color}" data-f="${esc(e.id)}"><i></i>${esc(e.name)}</button>`).join('');
+    EQUIP.map(e => `<button type="button" class="fchip ${st.filter.has(e.id) ? 'on' : ''}" style="--c:${e.color}" data-f="${esc(e.id)}" aria-pressed="${st.filter.has(e.id)}"><i></i>${esc(e.name)}</button>`).join('') +
+    `<button type="button" class="fchip multi ${st.multi ? 'on' : ''}" data-multi aria-pressed="${!!st.multi}" title="켜면 장비를 누를 때마다 하나씩 더하거나 뺍니다. Ctrl(또는 Shift)을 누른 채 장비를 눌러도 됩니다.">${st.multi ? '✓ 여러 개 선택 중' : '여러 개 선택'}</button>`;
 }
 function renderMonth() {
   const y = st.cursor.getFullYear(), m = st.cursor.getMonth();
@@ -1210,8 +1213,14 @@ $('#todayBtn').onclick = () => { st.cursor = new Date(); st.sel = ymd(new Date()
 $('#newBtn').onclick = () => openBooking({});
 $('#mineNew').onclick = () => openBooking({});
 $('#chips').addEventListener('click', e => {
+  if (e.target.closest('[data-multi]')) { st.multi = !st.multi; return renderEquip(); }
   const b = e.target.closest('[data-f]'); if (!b) return;
-  if (!b.dataset.f) st.filter.clear(); else if (st.filter.has(b.dataset.f)) st.filter.delete(b.dataset.f); else st.filter.add(b.dataset.f);
+  const id = b.dataset.f;
+  if (!id) st.filter.clear();
+  else if (st.multi || e.ctrlKey || e.metaKey || e.shiftKey) { // 여러 개 선택: 하나씩 더하거나 빼기
+    if (st.filter.has(id)) st.filter.delete(id); else st.filter.add(id);
+  } else if (st.filter.size === 1 && st.filter.has(id)) st.filter.clear(); // 보고 있던 장비를 다시 누르면 전체로
+  else { st.filter.clear(); st.filter.add(id); } // 기본: 그 장비만
   renderEquip();
 });
 $('#monthView').addEventListener('click', e => {
